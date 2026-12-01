@@ -30,7 +30,7 @@ set -euo pipefail
 
 CODECHECKER_URL="https://github.com/furtib/codechecker.git"
 CODECHECKER_BRANCH="combined-bazel-standalone"
-RULES_URL="https://github.com/furtib/codechecker_bazel.git"
+RULES_URL="https://github.com/furtib/rules_codechecker.git"
 RULES_BRANCH="test-standalone-trim-prefix-cc"
 WORK_DIR=""
 DEMO_ARGS=()
