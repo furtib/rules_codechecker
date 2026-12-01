@@ -17,11 +17,29 @@ Toolchain setup for python and CodeChecker
 Provide tools used by more rulesets.
 """
 
+def _bundled_codechecker_dist(repository_ctx):
+    """Return the path of the bundled standalone CodeChecker, or None.
+
+    The bundle is created by codechecker/package.sh and contains the
+    CodeChecker 'standalone_package' build with --self-contained support.
+    """
+    root = repository_ctx.path(Label("//:MODULE.bazel")).dirname
+    dist = root.get_child("codechecker").get_child("dist")
+    if dist.get_child("CodeChecker").get_child("bin").get_child("CodeChecker").exists:
+        return dist
+    return None
+
 def _codechecker_local_repository_impl(repository_ctx):
-    codechecker_bin_path = repository_ctx.which("CodeChecker")
+    bundled_dist = _bundled_codechecker_dist(repository_ctx)
+    if bundled_dist:
+        # Expose the whole bundle (package + venv) in this repository
+        repository_ctx.symlink(bundled_dist, "codechecker_dist")
+        codechecker_bin_path = repository_ctx.path("codechecker_dist/CodeChecker/bin/CodeChecker")
+    else:
+        codechecker_bin_path = repository_ctx.which("CodeChecker")
     if not codechecker_bin_path:
         fail("ERROR! CodeChecker is not detected")
-    result = repository_ctx.execute(["CodeChecker", "version", "-o", "json"])
+    result = repository_ctx.execute([str(codechecker_bin_path), "version", "-o", "json"])
     if result.return_code != 0:
         fail("Failed to query CodeChecker version")
     version_output = result.stdout.strip()
@@ -41,13 +59,23 @@ def _codechecker_local_repository_impl(repository_ctx):
     defs += "CLANG_TIDY_BIN_PATH = '{}'\n".format(clang_tidy_bin_path)
     defs += "BAZEL_VERSION = '{}'\n".format(native.bazel_version)
     defs += "CODECHECKER_VERSION = '{}'\n".format(codechecker_version)
+
+    # True if the bundled CodeChecker is used, which supports
+    # --self-contained and --trim-path-prefix together.
+    defs += "CODECHECKER_STANDALONE = {}\n".format(bool(bundled_dist))
     repository_ctx.file(
         repository_ctx.path("defs.bzl"),
         content = defs,
         executable = False,
     )
 
-    repository_ctx.symlink(codechecker_bin_path, "codechecker_bin")
+    if bundled_dist:
+        codechecker_srcs = "codechecker_dist/CodeChecker/bin/CodeChecker"
+        codechecker_data = 'glob(["codechecker_dist/**"])'
+    else:
+        repository_ctx.symlink(codechecker_bin_path, "codechecker_bin")
+        codechecker_srcs = "codechecker_bin"
+        codechecker_data = "[]"
     repository_ctx.symlink(clang_bin_path, "clang_bin")
     repository_ctx.symlink(clang_tidy_bin_path, "clang_tidy_bin")
 
@@ -56,7 +84,8 @@ def _codechecker_local_repository_impl(repository_ctx):
         content = """
 filegroup(
     name = "CodeChecker",
-    srcs = ["codechecker_bin"],
+    srcs = ["{codechecker_srcs}"],
+    data = {codechecker_data},
     visibility = ["//visibility:public"],
 )
 filegroup(
@@ -69,7 +98,10 @@ filegroup(
     srcs = ["clang_tidy_bin"],
     visibility = ["//visibility:public"],
 )
-        """,
+        """.format(
+            codechecker_srcs = codechecker_srcs,
+            codechecker_data = codechecker_data,
+        ),
         executable = False,
     )
 

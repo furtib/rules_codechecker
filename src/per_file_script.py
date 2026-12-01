@@ -18,6 +18,7 @@ Codechecker wrapper script for per-file analysis
 
 import argparse
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -25,6 +26,9 @@ from dataclasses import dataclass
 from common import (
     check_results, fail, parse, setup_logging, build_env
 )
+
+# Directory created by 'CodeChecker analyze --self-contained'
+SOURCES_DIR_NAME = "sources"
 
 
 @dataclass
@@ -47,7 +51,9 @@ class Config:  # pylint: disable=too-many-instance-attributes
     clang: str
     clang_tidy: str
     env: list
-
+    self_contained: bool = False
+    trim_path_prefix: str = ""
+    sources_dir: str = ""
 
 def parse_args(argv=None):
     """Parse command-line arguments and return a Config instance."""
@@ -99,6 +105,18 @@ def parse_args(argv=None):
         "--env", action="append", default=[],
         help="Environment variable, as KEY=VALUE",
     )
+    parser.add_argument(
+        "--self_contained", action="store_true",
+        help="Run CodeChecker with --self-contained",
+    )
+    parser.add_argument(
+        "--trim_path_prefix", default="",
+        help="Prefix removed from the stored source paths",
+    )
+    parser.add_argument(
+        "--sources_dir", default="",
+        help="Output directory receiving the copied source files",
+    )
 
     args = parser.parse_args(argv)
 
@@ -125,6 +143,9 @@ def parse_args(argv=None):
         clang=os.path.realpath(args.clang or "/"),
         clang_tidy=os.path.realpath(args.clang_tidy or "/"),
         env=args.env,
+        self_contained=args.self_contained,
+        trim_path_prefix=args.trim_path_prefix,
+        sources_dir=args.sources_dir,
     )
 
 
@@ -185,9 +206,20 @@ def _run_codechecker(cfg: Config) -> None:
     Runs CodeChecker analyze
     """
     absolute_path = _compile_commands_absolute_path(cfg)
+    standalone_args: list[str] = []
+    if cfg.self_contained:
+        # Bazel sources are symlinks into the sandbox: keep them unresolved,
+        # so they get copied as regular files to their sandbox-relative
+        # location, with the sandbox prefix trimmed.
+        standalone_args = [
+            "--keep-symlink",
+            "--self-contained",
+            "--trim-path-prefix=" + cfg.trim_path_prefix,
+        ]
     codechecker_cmd: list[str] = (
         [cfg.codechecker_bin, "analyze"]
         + cfg.codechecker_args.split()
+        + standalone_args
         + ["--output=" + cfg.data_dir]
         + ["--file=*/" + cfg.file_path]
         + ["--skip", cfg.skip_file]
@@ -234,6 +266,48 @@ def _run_codechecker(cfg: Config) -> None:
             )
 
 
+def _relocate_plist_sources(cfg: Config, plist_path: str) -> None:
+    """
+    Point the entries of a moved plist file to the declared sources directory.
+
+    CodeChecker (--self-contained) writes the 'files' entries relative to the
+    temporary analysis output as 'sources/<path>'. The plist is moved to its
+    final location, and the copied sources to the declared sources directory,
+    so the entries are rewritten to be relative to the plist's new location.
+    """
+    prefix = SOURCES_DIR_NAME + os.sep
+    with open(plist_path, "rb") as plist_file:
+        content = plistlib.load(plist_file)
+
+    plist_dir = os.path.dirname(os.path.abspath(plist_path))
+    files = []
+    for entry in content.get("files", []):
+        if entry.startswith(prefix):
+            entry = os.path.relpath(
+                os.path.join(cfg.sources_dir, entry[len(prefix):]),
+                plist_dir,
+            )
+        files.append(entry)
+    content["files"] = files
+
+    with open(plist_path, "wb") as plist_file:
+        plistlib.dump(content, plist_file)
+
+
+def _move_sources(cfg: Config) -> None:
+    """
+    Move the sources copied by CodeChecker to the declared output directory.
+    The directory must always exist, even if nothing was copied.
+    """
+    os.makedirs(cfg.sources_dir, exist_ok=True)
+    scratch_sources = os.path.join(cfg.data_dir, SOURCES_DIR_NAME)
+    if os.path.isdir(scratch_sources):
+        shutil.copytree(
+            scratch_sources, cfg.sources_dir, dirs_exist_ok=True
+        )
+        shutil.rmtree(scratch_sources)
+
+
 def _move_output_files(cfg: Config):
     """
     Move output files from the temporary directory to their final destination
@@ -264,6 +338,8 @@ def _move_output_files(cfg: Config):
                     destination_plist_path,
                 )
                 plist_exists = True
+                if cfg.self_contained:
+                    _relocate_plist_sources(cfg, destination_plist_path)
                 break
         else:
             with open(destination_plist_path, "w", encoding="utf-8") as file:
@@ -307,6 +383,8 @@ def main():
         _create_compile_commands_json_with_absolute_paths(cfg)
         _run_codechecker(cfg)
         _move_output_files(cfg)
+        if cfg.self_contained:
+            _move_sources(cfg)
     elif cfg.execution_mode == "Parse":
         with open(cfg.log_file, "a", encoding="utf-8"):
             pass

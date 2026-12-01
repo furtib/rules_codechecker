@@ -60,6 +60,10 @@ def parse_args(argv=None):
     parser.add_argument("--env", action="append", default=[],
                         help="Environment variable, as KEY=VALUE")
     parser.add_argument("--severities", help="List of severities to fail on")
+    parser.add_argument("--self-contained", action="store_true",
+                        help="Make the analysis output self-contained")
+    parser.add_argument("--trim-path-prefix", action="append", default=[],
+                        help="Prefix removed from the stored source paths")
     args = parser.parse_args(argv)
 
     # Tools are symlinks in the runfiles tree
@@ -86,6 +90,8 @@ def input_data(args):
     logging.debug("output           : %s", args.output)
     logging.debug("log              : %s", args.log)
     logging.debug("env              : %s", args.env)
+    logging.debug("self_contained   : %s", args.self_contained)
+    logging.debug("trim_path_prefix : %s", args.trim_path_prefix)
     logging.debug("")
 
 
@@ -116,6 +122,13 @@ def analyze(args):
         f"--config {args.config} "
         f"{args.analyze}"
     )
+    if args.self_contained:
+        # Bazel sources are symlinks into the sandbox: keep them unresolved
+        # so they are copied (as regular files) to their sandbox-relative
+        # location under data/sources, with the sandbox prefix trimmed.
+        command += " --keep-symlink --self-contained"
+        for prefix in args.trim_path_prefix:
+            command += f" --trim-path-prefix='{prefix}'"
     # FIXME: Workaround "CodeChecker simply remove compiler-rt include path".
     # This can be removed once codechecker 6.16.0 is used.
     # command += " --keep-gcc-intrin"
@@ -253,7 +266,10 @@ def run(args):
         clang=args.clang,
         clang_tidy=args.clang_tidy,
     )
-    update_file_paths(args.output)
+    if not args.self_contained:
+        # With --self-contained the paths are already relative and the
+        # sources are real copies, so there is nothing to fix or resolve.
+        update_file_paths(args.output)
 
 
 def test(args):

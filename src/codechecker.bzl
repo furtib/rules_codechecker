@@ -16,7 +16,7 @@
 Rulesets for running codechecker in a single Bazel job.
 """
 
-load("@default_codechecker_tools//:defs.bzl", "CODECHECKER_VERSION")
+load("@default_codechecker_tools//:defs.bzl", "CODECHECKER_STANDALONE", "CODECHECKER_VERSION")
 load(
     "codechecker_config.bzl",
     "codechecker_config_internal",
@@ -114,6 +114,9 @@ def _codechecker_impl(ctx):
     arguments.add_all(codechecker_env, format_each = "--env=%s")
     if ctx.attr.analyze:
         arguments.add("--analyze=" + " ".join(ctx.attr.analyze))
+    if CODECHECKER_STANDALONE:
+        arguments.add("--self-contained")
+        arguments.add("--trim-path-prefix=*/execroot/{}/".format(ctx.workspace_name))
 
     input_files = [
         ctx.outputs.codechecker_commands,

@@ -18,6 +18,7 @@ for each translation unit.
 """
 
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
+load("@default_codechecker_tools//:defs.bzl", "CODECHECKER_STANDALONE")
 load("codechecker_config.bzl", "get_config_file")
 load(
     "common.bzl",
@@ -70,6 +71,29 @@ def _run_code_checker(
 
     codechecker_metadata = ctx.actions.declare_file(codechecker_metadata_file_name)
 
+    outputs = [
+        clang_tidy_plist,
+        clangsa_plist,
+        codechecker_log,
+    ]
+
+    # The source files referenced by the plists are copied next to them
+    # (--self-contained), so they have to be declared as outputs as well.
+    # The set of copied files is not known in advance, hence a directory.
+    standalone_arguments = []
+    if CODECHECKER_STANDALONE:
+        sources_dir = ctx.actions.declare_directory(
+            "{}/{}_sources".format(*file_name_params),
+        )
+        outputs.append(sources_dir)
+        standalone_arguments = [
+            "--self_contained",
+            "--trim_path_prefix",
+            "*/execroot/{}/".format(ctx.workspace_name),
+            "--sources_dir",
+            sources_dir.path,
+        ]
+
     if "--ctu" in options:
         inputs = [
             compile_commands_json,
@@ -85,12 +109,6 @@ def _run_code_checker(
             src,
             skipfile,
         ], transitive = [headers])
-
-    outputs = [
-        clang_tidy_plist,
-        clangsa_plist,
-        codechecker_log,
-    ]
 
     analyzer_output_paths = "clangsa," + clangsa_plist.path + \
                             ";clang-tidy," + clang_tidy_plist.path
@@ -131,7 +149,7 @@ def _run_code_checker(
             info.clangsa.path,
             "--clang_tidy",
             info.clang_tidy.path,
-        ] + [arg for e in env_vars for arg in ("--env", e)],
+        ] + [arg for e in env_vars for arg in ("--env", e)] + standalone_arguments,
         mnemonic = "CodeChecker",
         progress_message = "CodeChecker analyze {}".format(src.short_path),
     )
